@@ -1,14 +1,12 @@
-# agent/r_generator.py
-
 import os
 import subprocess
-
 from agent.planner import create_mapping_plan
 
 
 def generate_r_script(plan):
     """
-    Create generated.R file using planner output
+    Generate REAL SDTM mapping using sdtm.oak functions
+    instead of plain dplyr mutate().
     """
 
     os.makedirs("output", exist_ok=True)
@@ -19,31 +17,92 @@ def generate_r_script(plan):
     location_column = temp_info.get("location_column", "IT.TEMP_LOC")
     position_column = temp_info.get("position_column", "SUBPOS")
 
-    r_code = f"""
+    r_code = f'''
 library(sdtm.oak)
 library(dplyr)
 
-# Read files
-raw_data <- read.csv("data/vs_raw.csv")
-study_ct <- read.csv("data/sdtm_ct.csv")
+cat("Starting REAL SDTM.OAK VS mapping...\\n")
 
-# TEMP mapping only (first version)
+# --------------------------------------------------
+# Read Raw Source Data
+# --------------------------------------------------
 
-final_vs <- raw_data %>%
+raw_data <- read.csv("data/vs_raw.csv", stringsAsFactors = FALSE)
+study_ct <- read.csv("data/sdtm_ct.csv", stringsAsFactors = FALSE)
+
+cat("Raw data loaded successfully\\n")
+
+# --------------------------------------------------
+# Standardize raw column names for safety
+# --------------------------------------------------
+
+names(raw_data) <- gsub("\\\\.", "_", names(raw_data))
+
+raw_temp_col <- "{raw_column}".replace(".", "_")
+raw_loc_col  <- "{location_column}".replace(".", "_")
+raw_pos_col  <- "{position_column}".replace(".", "_")
+
+# --------------------------------------------------
+# REAL SDTM.OAK PIPELINE
+# --------------------------------------------------
+
+vs <- raw_data %>%
+
+  # Standard SDTM ID variables
   mutate(
     STUDYID = "STUDY001",
-    USUBJID = paste("STUDY001", PATNUM, sep = "-"),
-    VSTESTCD = "TEMP",
-    VSTEST = "Temperature",
-    VSORRES = {raw_column},
-    VSORRESU = "F",
-    VSSTRESC = round(({raw_column} - 32) * 5/9, 2),
-    VSSTRESU = "C",
-    VSPOS = {position_column},
-    VSLOC = {location_column}
+    DOMAIN  = "VS",
+    USUBJID = paste("STUDY001", PATNUM, sep = "-")
   ) %>%
+
+  # ---- Temperature Original Result ----
+  assign_no_ct(
+    tgt_var = "VSORRES",
+    raw_var = raw_temp_col
+  ) %>%
+
+  # ---- Hardcoded Controlled Terms ----
+  hardcode_ct(
+    tgt_var = "VSTESTCD",
+    value = "TEMP"
+  ) %>%
+
+  hardcode_ct(
+    tgt_var = "VSTEST",
+    value = "Temperature"
+  ) %>%
+
+  hardcode_ct(
+    tgt_var = "VSORRESU",
+    value = "F"
+  ) %>%
+
+  hardcode_ct(
+    tgt_var = "VSSTRESU",
+    value = "C"
+  ) %>%
+
+  # ---- Position Mapping ----
+  assign_no_ct(
+    tgt_var = "VSPOS",
+    raw_var = raw_pos_col
+  ) %>%
+
+  # ---- Location Mapping ----
+  assign_no_ct(
+    tgt_var = "VSLOC",
+    raw_var = raw_loc_col
+  ) %>%
+
+  # ---- Standard Result Conversion ----
+  mutate(
+    VSSTRESC = round((as.numeric(VSORRES) - 32) * 5/9, 2)
+  ) %>%
+
+  # Final SDTM selection
   select(
     STUDYID,
+    DOMAIN,
     USUBJID,
     VSTESTCD,
     VSTEST,
@@ -55,20 +114,30 @@ final_vs <- raw_data %>%
     VSLOC
   )
 
-write.csv(final_vs, "output/vs.csv", row.names = FALSE)
+# --------------------------------------------------
+# Export Final VS Domain
+# --------------------------------------------------
 
-cat("VS dataset created successfully\\n")
-"""
+write.csv(
+  vs,
+  "output/vs.csv",
+  row.names = FALSE,
+  na = ""
+)
+
+cat("REAL SDTM.OAK VS dataset created successfully\\n")
+cat("Output file: output/vs.csv\\n")
+'''
 
     with open("output/generated.R", "w", encoding="utf-8") as file:
         file.write(r_code)
 
-    print("generated.R created successfully")
+    print("generated.R created successfully with REAL sdtm.oak mapping")
 
 
 def run_r_script():
     """
-    Run generated R script using subprocess
+    Execute generated R script
     """
 
     try:
@@ -78,12 +147,17 @@ def run_r_script():
             text=True
         )
 
-        print("\nR OUTPUT:\n")
+        print("\n========== R OUTPUT ==========\n")
         print(result.stdout)
 
         if result.stderr:
-            print("\nR ERRORS:\n")
+            print("\n========== R ERRORS ==========\n")
             print(result.stderr)
+
+        if result.returncode == 0:
+            print("\nR script executed successfully")
+        else:
+            print("\nR script execution failed")
 
     except Exception as error:
         print("Failed to run R script:")
@@ -91,10 +165,18 @@ def run_r_script():
 
 
 if __name__ == "__main__":
+    print("Creating mapping plan from Planner...")
+
     plan = create_mapping_plan()
 
     if plan:
+        print("Planner completed successfully")
+        print("Generating REAL SDTM.OAK R script...")
+
         generate_r_script(plan)
+
+        print("Running generated R script...")
         run_r_script()
+
     else:
         print("Planner failed. Cannot generate R script.")
